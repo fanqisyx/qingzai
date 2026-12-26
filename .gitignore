@@ -1,0 +1,25 @@
+# Local builds, cached dependencies, personal settings and downloads
+/.work/
+/dist/
+/build/
+/bin/
+/obj/
+/Downloads/
+/data/
+/engines/
+/tools/
+/.vs/
+*.exe
+*.dll
+*.pdb
+*.zip
+*.part
+*.ytdl
+*.log
+*.mp4
+*.webm
+*.mkv
+*.m4a
+*.user
+.env*
+cookies*.txt
