@@ -1,0 +1,217 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+namespace Qingzai
+{
+    // A job object owns both the PyInstaller launcher and all its children.
+    internal sealed class ProcessGroup : IDisposable
+    {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+        [DllImport("kernel32.dll")]
+        static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+        private IntPtr handle;
+        public ProcessGroup(Process process)
+        {
+            handle = CreateJobObject(IntPtr.Zero, null);
+            if (handle == IntPtr.Zero || !AssignProcessToJobObject(handle, process.Handle)) {
+                Dispose();
+                if (!process.HasExited) process.Kill();
+                throw new IOException("无法管理下载进程，请检查系统权限。");
+            }
+        }
+        public void Stop() { if (handle != IntPtr.Zero) TerminateJobObject(handle, 1); }
+        public void Dispose()
+        {
+            if (handle != IntPtr.Zero) { Stop(); CloseHandle(handle); handle = IntPtr.Zero; }
+        }
+    }
+
+    internal class DownloadResult
+    {
+        public string FilePath, Error;
+        public bool Existing;
+        public double Size;
+    }
+
+    internal class Report
+    {
+        public string Title, Thumbnail, Stream, Eta;
+        public Stage State;
+        public double Total, Received, Speed;
+        public bool Estimate;
+    }
+
+    internal static class Runner
+    {
+        // .NET Framework lacks ProcessStartInfo.ArgumentList. Follow the Windows
+        // argument quoting rules, including trailing backslashes before a quote.
+        public static string Quote(string arg)
+        {
+            var result = new StringBuilder("\"");
+            int slashes = 0;
+            foreach (char c in arg) {
+                if (c == '\\') { slashes++; continue; }
+                result.Append('\\', c == '"' ? slashes * 2 + 1 : slashes);
+                result.Append(c);
+                slashes = 0;
+            }
+            return result.Append('\\', 2 * slashes).Append('"').ToString();
+        }
+
+        public static string[] Arguments(string folder)
+        {
+            return new[] {
+                "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-remote-components",
+                "--no-playlist", "--windows-filenames", "--no-overwrites", "--continue",
+                "--encoding", "utf-8", "--newline", "--progress", "--progress-delta", "0.4", "--no-simulate",
+                "--socket-timeout", "20", "--no-js-runtimes", "--js-runtimes", "deno:" + Path.Combine(Store.Tools, "deno.exe"),
+                "--ffmpeg-location", Store.Tools, "-P", folder, "-o", "%(title).110s [%(id)s].%(ext)s",
+                "--match-filters", "!is_live",
+                "--print", "before_dl:INFO:%(.{title,thumbnail})j",
+                "--progress-template", "download:PROGRESS:%(progress.{status,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j:%(info.vcodec)s:%(info.acodec)s",
+                "--progress-template", "postprocess:POST:%(progress.postprocessor)s",
+                "--print", "after_move:FILE:%(filepath)j"
+            };
+        }
+
+        private static double Number(Dictionary<string,object> data, string key)
+        {
+            object value;
+            double n;
+            return data.TryGetValue(key, out value) && double.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture),
+                NumberStyles.Float, CultureInfo.InvariantCulture, out n) && n > 0 ? n : 0;
+        }
+        public static Report ParseProgress(string line)
+        {
+            int end = line.LastIndexOf('}');
+            var data = new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(line.Substring(9, end - 8));
+            var codecs = line.Substring(end + 1).Split(':');
+            var r = new Report { State = Stage.Running };
+            r.Stream = codecs.Length > 2 && codecs[1] == "none" ? "下载音频" :
+                codecs.Length > 2 && codecs[2] == "none" ? "下载视频" : "下载中";
+            r.Total = Number(data, "total_bytes");
+            if (r.Total == 0) { r.Total = Number(data, "total_bytes_estimate"); r.Estimate = r.Total > 0; }
+            r.Received = Number(data, "downloaded_bytes");
+            r.Speed = Number(data, "speed");
+            double eta = Number(data, "eta");
+            if (eta > 0 && eta < 864000) {
+                var span = TimeSpan.FromSeconds(eta);
+                r.Eta = ((int)span.TotalHours > 0 ? ((int)span.TotalHours).ToString() + ":" : "") + span.ToString(@"mm\:ss");
+            }
+            return r;
+        }
+
+        public static string Explain(string detail)
+        {
+            string s = (detail ?? "").ToLowerInvariant();
+            if (s.Contains("sign in") || s.Contains("confirm you") || s.Contains("cookies") || s.Contains("login"))
+                return "YouTube 要求登录或验证身份，当前版本仅支持可直接访问的视频。";
+            if (s.Contains("private video") || s.Contains("unavailable") || s.Contains("removed"))
+                return "视频不可用，请确认链接和访问权限。";
+            if (s.Contains("no space") || s.Contains("disk full") || s.Contains("磁盘空间"))
+                return "磁盘空间不足，请清理空间或更改目录。";
+            if (s.Contains("permission") || s.Contains("access is denied") || s.Contains("拒绝访问"))
+                return "没有目录写入权限，请更改保存位置。";
+            if (s.Contains("timed out") || s.Contains("network") || s.Contains("connect") || s.Contains("http error"))
+                return "网络或站点请求失败，请检查连接后重试。";
+            if (s.Contains("ffmpeg") || s.Contains("deno") || s.Contains("ffprobe"))
+                return "下载组件异常，请检查工具目录。";
+            if (s.Contains("live") && s.Contains("filter")) return "暂不支持直播下载。";
+            return "未生成完整视频，请查看详情。";
+        }
+
+        public static DownloadResult Run(Job job, Action<Report> report, CancellationToken token)
+        {
+            if (QueueRules.VideoId(job.Link) != job.Id || job.Id == null) throw new IOException("无效的视频 ID。");
+            return Execute(job, new[] { "--", job.Link }, report, token);
+        }
+
+        internal static DownloadResult Execute(Job job, string[] source, Action<Report> report, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Store.Writable(job.Folder);
+            Engines.VerifyLocal(job.Version, false);
+            foreach (string name in new[] { "deno.exe", "ffmpeg.exe", "ffprobe.exe" })
+                if (!File.Exists(Path.Combine(Store.Tools, name))) throw new FileNotFoundException("缺少依赖 " + name);
+            string args = String.Join(" ", Arguments(job.Folder).Concat(source).Select(Quote));
+            var psi = new ProcessStartInfo(Engines.Exe(job.Version), args) {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Store.Root,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
+                RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            var result = new DownloadResult();
+            var errors = new Queue<string>();
+            var json = new JavaScriptSerializer();
+            bool transferred = false;
+            bool processed = false;
+            token.ThrowIfCancellationRequested();
+            using (var proc = Process.Start(psi))
+            using (var group = new ProcessGroup(proc))
+            using (token.Register(group.Stop)) {
+                // The Windows release writes POST events to stderr even with
+                // --print. Serialize callbacks from the two pipe readers.
+                Action<string> consume = output => {
+                    if (token.IsCancellationRequested) return;
+                    if (output.StartsWith("INFO:")) {
+                        var data = json.Deserialize<Dictionary<string,string>>(output.Substring(5));
+                        string title, thumb;
+                        data.TryGetValue("title", out title);
+                        data.TryGetValue("thumbnail", out thumb);
+                        report(new Report { State = Stage.Parsing, Title = title, Thumbnail = thumb });
+                    } else if (output.StartsWith("PROGRESS:")) {
+                        try {
+                            var update = ParseProgress(output);
+                            if (output.Contains("downloading")) transferred = true;
+                            if (!processed) report(update);
+                        } catch (ArgumentException) { /* Future versions may omit a progress field. */ }
+                    } else if (output.StartsWith("POST:")) {
+                        if (!processed && (output.Contains("Merger") || output.Contains("Fixup"))) {
+                            processed = true;
+                            report(new Report { State = Stage.Merging });
+                        }
+                    } else if (output.StartsWith("FILE:")) result.FilePath = json.Deserialize<string>(output.Substring(5));
+                    else {
+                        if (errors.Count > 10) errors.Dequeue();
+                        errors.Enqueue(Regex.Replace(output, @"https?://[^\s]+", "[网址]"));
+                    }
+                };
+                Action<StreamReader> drain = reader => {
+                    string line;
+                    while ((line = reader.ReadLine()) != null) {
+                        lock (errors) consume(line);
+                    }
+                };
+                var errTask = Task.Run(() => drain(proc.StandardError));
+                drain(proc.StandardOutput);
+                proc.WaitForExit();
+                errTask.GetAwaiter().GetResult();
+                token.ThrowIfCancellationRequested();
+                var file = String.IsNullOrEmpty(result.FilePath) ? null : new FileInfo(result.FilePath);
+                if (proc.ExitCode != 0 || file == null || !file.Exists || file.Length == 0 ||
+                    file.Extension.Equals(".part", StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(file.Directory.FullName.TrimEnd('\\'), Path.GetFullPath(job.Folder).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) {
+                    result.Error = "yt-dlp 退出码 " + proc.ExitCode + "。未确认成品文件。\n" + String.Join("\n", errors);
+                } else {
+                    result.Size = file.Length;
+                    result.Existing = !transferred && !processed;
+                }
+            }
+            return result;
+        }
+    }
+}
