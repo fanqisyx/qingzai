@@ -245,29 +245,34 @@
    </Border>
   </Grid>
   <Grid x:Name="Access" Visibility="Collapsed" Background="#590F1E3E">
-   <Border Background="White" CornerRadius="15" Padding="24" Width="532" VerticalAlignment="Center">
+   <Border Background="White" CornerRadius="15" Padding="24,20" Width="560" VerticalAlignment="Center">
     <StackPanel>
      <DockPanel>
       <Button Tag="accessClose" Content="✕" DockPanel.Dock="Right"/>
-      <TextBlock Text="YouTube 访问设置" FontWeight="Bold" FontSize="18" VerticalAlignment="Center"/>
+      <TextBlock Text="YouTube 身份验证" FontWeight="Bold" FontSize="18" VerticalAlignment="Center"/>
      </DockPanel>
-     <TextBlock x:Name="AccessReason" Foreground="#815316" Margin="0,11,0,6" TextWrapping="Wrap"/>
-     <Button x:Name="Visit" HorizontalAlignment="Left" Tag="visit" Content="在浏览器中打开此视频 ↗" Foreground="{StaticResource Blue}" Padding="0,5"/>
-     <Border Background="#F5F8FD" CornerRadius="9" Padding="15" Margin="0,10,0,12">
+     <TextBlock x:Name="AccessReason" Foreground="#815316" Margin="0,9,0,4" TextWrapping="Wrap"/>
+     <Border Background="#F5F8FD" CornerRadius="9" Padding="15" Margin="0,9,0,10">
       <StackPanel>
-       <TextBlock x:Name="AccessMode" FontWeight="SemiBold" FontSize="14"/>
-       <TextBlock Margin="0,8,0,12" TextWrapping="Wrap" Foreground="#455777" Text="默认匿名访问，程序不会自动读取浏览器登录信息。需要验证时，可选择自己的 Netscape 格式 YouTube Cookies 文件。该会话将用于本次运行中之后启动的任务。"/>
-       <StackPanel Orientation="Horizontal">
-        <Button Tag="selectFile" Background="White" BorderBrush="#CED9EB" Content="选择 cookies.txt"/>
-        <Button x:Name="Forget" Tag="forget" Margin="8,0,0,0" Content="恢复匿名"/>
-       </StackPanel>
+       <TextBlock FontWeight="SemiBold" FontSize="14" Text="1   在轻载专用 Firefox 中验证"/>
+       <TextBlock Margin="0,6,0,9" TextWrapping="Wrap" Foreground="#455777" Text="只用于 YouTube。按页面提示完成验证，确认视频可以播放后，关闭整个专用窗口。无需导出 Cookie 文件。"/>
+       <Button x:Name="Visit" HorizontalAlignment="Left" Tag="visit" Background="White" BorderBrush="#BFCFE9" Foreground="{StaticResource Blue}" Content="打开专用验证窗口"/>
+       <Border Background="#DEE6F3" Height="1" Margin="0,13"/>
+       <TextBlock FontWeight="SemiBold" FontSize="14" Text="2   允许 yt-dlp 使用本次会话"/>
+       <TextBlock x:Name="AccessMode" Margin="0,6,0,8" TextWrapping="Wrap" Foreground="#455777"/>
+       <CheckBox x:Name="Remember" Content="下次启动时继续使用此专用会话" VerticalContentAlignment="Center"/>
       </StackPanel>
      </Border>
-     <TextBlock Text="登录信息相当于账号凭据，请勿分享。使用账号存在被限制的风险。关闭轻载后需重新选择文件。" TextWrapping="Wrap" Foreground="{StaticResource Muted}" FontSize="12"/>
-     <TextBlock x:Name="AccessNotice" TextWrapping="Wrap" Foreground="#AB372B" Margin="0,7,0,0"/>
-     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,11,0,0">
+     <TextBlock Text="专用浏览器数据保存在本机 data\verification。确认后，后续任务将使用该会话。请勿分享该目录或在专用窗口访问其他网站。使用账号存在被限制的风险。" TextWrapping="Wrap" Foreground="{StaticResource Muted}" FontSize="12"/>
+     <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+      <Button Tag="selectFile" Padding="0,5" Content="已有 cookies.txt？手动选择" ToolTip="只选从 YouTube 导出的 Netscape 文本，不要选择浏览器数据库。原文件不改写。"/>
+      <Button x:Name="Forget" Tag="forget" Margin="15,0,0,0" Content="断开会话"/>
+      <Button x:Name="Anonymous" Tag="anonymous" Content="匿名重试" ToolTip="不使用任何登录信息，限流时请先等待。"/>
+     </StackPanel>
+     <TextBlock x:Name="AccessNotice" TextWrapping="Wrap" MaxHeight="34" Foreground="#AB372B" Margin="0,5,0,0"/>
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
       <Button Tag="accessClose" Content="关闭" Margin="0,0,10,0"/>
-      <Button Tag="accessRetry" Style="{StaticResource Primary}" x:Name="VerifyRetry" Content="重新解析"/>
+      <Button Tag="accessRetry" Style="{StaticResource Primary}" x:Name="VerifyRetry" Content="使用专用会话并解析"/>
      </StackPanel>
     </StackPanel>
    </Border>

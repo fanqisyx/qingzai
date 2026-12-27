@@ -2,7 +2,7 @@
 
 一个中文 Windows 桌面下载器。先解析 YouTube 链接，再选择视频清晰度、封装格式或仅音频，确认后进入下载队列。使用 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 官方 Windows x64 引擎。
 
-**当前为 0.2 开发版。** 桌面程序采用 C#、WPF 和 .NET Framework 4.8。仓库提供源码、构建脚本和测试，第三方二进制在本机构建时获取。
+**当前为 0.3 开发版。** 桌面程序采用 C#、WPF 和 .NET Framework 4.8。仓库提供源码、构建脚本和测试，第三方二进制在本机构建时获取。
 
 ## 构建和启动
 
@@ -13,7 +13,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Package
 .\dist\Qingzai\Qingzai.exe
 ~~~
 
-首次构建需要联网，脚本从 GitHub 取得 yt-dlp、Deno 和 FFmpeg 的发布文件，核对 SHA-256，调用系统自带 C# 编译器，生成以下文件。
+首次构建需要联网，脚本从 GitHub 取得 yt-dlp、Deno 和 FFmpeg 的发布文件，核对 SHA-256，调用系统自带 C# 编译器。
+
+如要随包带上专用验证浏览器，使用下面的构建命令，需要 7-Zip。脚本从 Mozilla 获取 Windows x64 中文版 Firefox，校验 SHA-512 和 Mozilla 签名，只解包到应用目录。更新内置 Firefox 时，关闭验证窗口后重新运行此命令。未带浏览器的版本可使用已安装在标准目录的 Firefox，仍然使用轻载独立的配置目录。
+
+~~~powershell
+.\build.ps1 -WithBrowser -Package
+~~~
 
 | 路径 | 用途 |
 | --- | --- |
@@ -21,7 +27,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Package
 | dist\Qingzai-win-x64.zip | 便携包，完整解压到可写文件夹后使用 |
 | .work\ | 下载缓存、编译临时文件及隔离的测试目录 |
 
-已有完整依赖时，可用下列命令跳过联网检查。首次构建若遇到 GitHub 限流，需等限流解除后重试。
+已有完整依赖时，可用下列命令跳过联网检查，生成不含浏览器的包。首次构建若遇到 GitHub 限流，需等限流解除后重试。
 
 ~~~powershell
 .\build.ps1 -CodeOnly -Package
@@ -42,9 +48,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Package
 ### 遇到 HTTP 429 或身份验证
 
 1. 「解析失败」表示尚未取得可用格式。429 表示请求受到限制，先暂停请求，稍后再试。程序会暂停调度新任务。能看到公开视频标题不代表已经取得媒体地址。
-2. 点击该任务的「处理验证 → 在浏览器中打开此视频」，在相同网络下确认可以播放并按 YouTube 提示操作。浏览器登录状态不会自动同步。
-3. 如果需要使用自己的登录状态，可在本机选择你已准备好的 Netscape 格式 YouTube cookies.txt，点击「重新解析」。程序只接受有效的 youtube.com 域条目，默认匿名，不读取浏览器配置。每次调用引擎都创建独立临时副本，调用结束后删除。程序意外退出后，下一次启动会清理残留副本。原文件不改写，路径不保存到队列。点击「恢复匿名」或退出程序即可停止对之后任务使用该文件。
-4. 登录信息相当于账号凭据。不要把文件上传到聊天或公开仓库。使用账号存在被限制的风险，验证后仍可能因站点限制而无法下载。参见 [yt-dlp 的 429 说明](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#http-error-429-too-many-requests-or-402-payment-required) 和 [YouTube 访问说明](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies)。
+2. 点击任务旁的「处理验证 → 打开专用验证窗口」。请在弹出的 Firefox 窗口里按 YouTube 提示操作，确认原视频可播放后关闭整个专用窗口。只在这个窗口访问 YouTube，勿导入其他浏览器的数据。日常 Edge 和 Chrome 的登录状态不会自动同步。
+3. 点击「使用专用会话并解析」。轻载使用 yt-dlp 官方的 --cookies-from-browser 选项，仅指定 data\verification\youtube 下的专用 Firefox 配置，不导出 Cookie 文本。后续解析与下载将使用该会话。勾选「下次启动时继续使用此专用会话」后才会在重启时自动使用。
+4. 「断开会话」会停止后续任务使用登录状态。专用浏览器数据仍保留在本机，如需注销请在专用窗口里退出账号。登录信息相当于账号凭据，不要分享 data 目录或 Cookie 文件。使用账号存在被限制的风险，验证后仍可能因站点限制而无法下载。
+
+**可选的手动方式**　如果已有从 YouTube 导出的 Netscape 格式 cookies.txt，可点「已有 cookies.txt？手动选择」，选择该文本文件并确认。浏览器的 Cookies、cookies.sqlite 数据库及网页文件不能直接选用。程序仅使用未过期的 YouTube 域条目，调用结束后删除临时副本，原文件不改写，路径不保存。参见 [yt-dlp Cookie 说明](https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp) 和 [YouTube 访问说明](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies)。
 
 ## 测试
 
@@ -53,11 +61,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Package
 ~~~powershell
 .\tests\run.ps1
 .\tests\run.ps1 -Online
+.\tests\run.ps1 -Browser
 ~~~
 
 第一条命令在隔离目录内生成测试画面和静音音轨，使用实际的 yt-dlp、FFmpeg 和 FFprobe 检查下载、合并、重名处理及进度事件。还会加载真实 WPF 窗口，验证批量输入、去重、调度与队列恢复。第二条额外联网验证从旧版升级、本地回退、摘要异常和重新启用。
 
-**验证边界**　已用本地样本测试解析、指定格式、双流合并和独立音轨。在线联调时 YouTube 要求身份验证，尚未验证当前网络下的完整下载或真实账号会话。当前版本不支持整个播放列表和直播录制。
+第三条要求先用 -WithBrowser 构建。在隔离测试目录用本地网页和临时测试值验证 Firefox 会话能否传递给 yt-dlp，不使用任何个人账号。
+
+**验证边界**　已用本地样本测试解析、指定格式、双流合并、独立音轨和浏览器会话传递。在线联调时 YouTube 要求身份验证，尚未验证当前网络下的完整下载或真实账号会话。当前版本不支持整个播放列表和直播录制。
 
 ## 依赖与版本
 

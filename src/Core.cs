@@ -64,6 +64,7 @@ namespace Qingzai
     {
         public string Folder = "";
         public int Limit = 2;
+        public bool RememberVerification;
         public List<Job> Jobs = new List<Job>();
     }
 
@@ -85,6 +86,7 @@ namespace Qingzai
         public List<Choice> Choices { get; set; }
         public Choice Selected { get; set; }
         public string Duration { get; set; }
+        public string LastAccess { get; set; }
         [ScriptIgnore] public bool OpenWhenReady { get; set; }
         [ScriptIgnore] public bool NeedsSession { get { return State == Stage.Error && Runner.NeedsSession(Details); } }
         [ScriptIgnore] public bool Ready { get { return State == Stage.Ready; } }

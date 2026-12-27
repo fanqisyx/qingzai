@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -90,6 +92,65 @@ namespace Qingzai
             File.Delete(source);
         }
 
+        // Loopback only. The headless browser uses the test app's own new profile
+        // and an invented test value. No browser belonging to the user is queried.
+        private static void BrowserTest(string firefox)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            string site = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port;
+            string marker = Guid.NewGuid().ToString("N");
+            int authenticated = 0;
+            var server = Task.Run(() => {
+                while (true) {
+                    try {
+                        using (var client = listener.AcceptTcpClient())
+                        using (var stream = client.GetStream()) {
+                            stream.ReadTimeout = 4000;
+                            var reader = new StreamReader(stream, Encoding.ASCII);
+                            string request = reader.ReadLine() ?? "";
+                            bool media = request.Contains("/fixture.mp4");
+                            bool valid = false;
+                            for (string line = reader.ReadLine(); !String.IsNullOrEmpty(line); line = reader.ReadLine())
+                                if (line.StartsWith("Cookie:", StringComparison.OrdinalIgnoreCase) &&
+                                    line.Contains("QingzaiFixture=" + marker)) valid = true;
+                            if (media && valid) Interlocked.Increment(ref authenticated);
+                            var body = media && valid ? File.ReadAllBytes(Path.Combine(Store.Root,"small.mp4")) :
+                                Encoding.ASCII.GetBytes("<html><title>Local test</title><p>Fixture</p></html>");
+                            string response = "HTTP/1.1 " + (media && !valid ? "403 Forbidden" : "200 OK") +
+                                "\r\nConnection: close\r\nContent-Length: " + body.Length + "\r\n" +
+                                (media ? "Content-Type: video/mp4" : "Content-Type: text/html\r\nSet-Cookie: QingzaiFixture=" + marker + "; Path=/; Max-Age=600") + "\r\n\r\n";
+                            var header = Encoding.ASCII.GetBytes(response);
+                            stream.Write(header, 0, header.Length);
+                            if (!request.StartsWith("HEAD ")) stream.Write(body, 0, body.Length);
+                        }
+                    } catch (SocketException) { break; }
+                    catch (ObjectDisposedException) { break; }
+                    catch (IOException) { }
+                }
+            });
+            try {
+                var start = VerificationBrowser.StartInfo(firefox);
+                start.Arguments += " --headless --screenshot " + Runner.Quote(Path.Combine(Store.Temp,"test-page.png")) + " " + site + "/";
+                start.WindowStyle = ProcessWindowStyle.Hidden;
+                using (var process = Process.Start(start)) {
+                    Check(process.WaitForExit(30000) && process.ExitCode == 0, "isolated test browser opened and closed");
+                }
+                Check(!VerificationBrowser.IsOpen && VerificationBrowser.HasProfile, "verification profile available after closing");
+                var options = VerificationBrowser.SessionArguments();
+                Check(options.Length == 2 && options[0] == "--cookies-from-browser" &&
+                    options[1] == "firefox:" + Path.Combine(Store.Data, "verification","youtube"), "only the dedicated profile is used");
+                var test = new Job { Id = "DemoTest004", Folder = Store.Temp, Version = new Engines().Bundled };
+                var source = options.Concat(new[] { "--proxy", "", "--", site + "/fixture.mp4" }).ToArray();
+                var result = Runner.Execute(test, source, r => {}, CancellationToken.None);
+                if (result.Error != null && authenticated == 0) throw new Exception(result.Error);
+                Check(authenticated > 0, "yt-dlp reused the browser session on loopback without exporting a file");
+                Check(!Directory.GetFiles(Store.Temp,"cookies-*.txt").Any(), "no cookie export");
+            } finally {
+                listener.Stop(); server.Wait(5000);
+            }
+        }
+
         private static void WindowTest()
         {
             Store.Write("settings.json", new Settings());
@@ -133,12 +194,33 @@ namespace Qingzai
             Check(((Button)window.FindName("VerifyRetry")).IsVisible, "verification dialog for older task");
             Render(window, "access");
             FindButton(window,"accessClose").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            desktop.OpenPendingVerification();
+            Check(((Button)window.FindName("VerifyRetry")).IsEnabled == VerificationBrowser.HasProfile, "no silent anonymous retry when a profile is missing");
+            FindButton(window,"accessClose").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             foreach (Job j in rows.Items) { j.State = Stage.Paused; j.Refresh(); }
             window.Close();
             var restored = new Desktop();
             var restoredRows = (ListBox)restored.Window.FindName("Rows");
             Check(restoredRows.Items.Count == 2 && ((Job)restoredRows.Items[0]).Selected.Id == "140", "restored window queue and selection");
             restored.Window.Close();
+            if (VerificationBrowser.HasProfile) {
+                Store.Write("settings.json", new Settings());
+                var optIn = new Desktop().Window;
+                optIn.ShowInTaskbar = false; optIn.ShowActivated = false; optIn.Opacity = 0; optIn.Show();
+                FindButton(optIn,"access").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var remember = (CheckBox)optIn.FindName("Remember");
+                Check(remember.IsChecked == false, "session reuse across launches is opt-in");
+                remember.IsChecked = true;
+                FindButton(optIn,"accessRetry").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                optIn.Close();
+                var next = new Desktop().Window;
+                next.ShowInTaskbar = false; next.ShowActivated = false; next.Opacity = 0; next.Show();
+                Check((string)((Button)next.FindName("SessionButton")).Content == "专用会话", "remember profile after restart");
+                FindButton(next,"access").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                FindButton(next,"forget").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                next.Close();
+                Check(!Store.Read<Settings>("settings.json").RememberVerification, "disconnect persists anonymous mode");
+            }
         }
         private static Button FindButton(DependencyObject parent, string tag)
         {
@@ -262,6 +344,7 @@ namespace Qingzai
                 Store.Write("engine.json", new Selection());
                 Rules();
                 Integration();
+                if (args.Length > 1) BrowserTest(args[1]);
                 if (args.Length > 0 && args[0] == "True") Upgrade().GetAwaiter().GetResult();
                 var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                 WindowTest();

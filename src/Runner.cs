@@ -136,6 +136,9 @@ namespace Qingzai
         {
             string s = (detail ?? "").ToLowerInvariant();
             return s.Contains("http error 429") || s.Contains("too many requests") || s.Contains("confirm you") ||
+                s.Contains("专用会话") || s.Contains("专用验证窗口") || s.Contains("所选会话") ||
+                s.Contains("no longer valid") || s.Contains("cookies have been rotated") ||
+                s.Contains("cookie 文件有误") || s.Contains("cookie database") || s.Contains("could not find firefox") ||
                 s.Contains("sign in") || s.Contains("login required") || s.Contains("not a bot") || s.Contains("captcha");
         }
         public static string Explain(string detail)
@@ -143,6 +146,10 @@ namespace Qingzai
             string s = (detail ?? "").ToLowerInvariant();
             if (s.Contains("http error 429") || s.Contains("too many requests"))
                 return "YouTube 限流（429），请稍后再试或验证身份。";
+            if (s.Contains("no longer valid") || s.Contains("cookies have been rotated"))
+                return "YouTube 会话已失效，请在专用窗口中重新验证。";
+            if (s.Contains("cookie database") || s.Contains("could not find firefox"))
+                return "无法使用专用会话，请确认验证窗口已关闭。";
             if (NeedsSession(s)) return "YouTube 要求验证身份，请点击「处理验证」。";
             if (s.Contains("requested format is not available")) return "所选格式已不可用，请重新解析并选择。";
             if (s.Contains("private video") || s.Contains("unavailable") || s.Contains("removed"))
@@ -160,9 +167,13 @@ namespace Qingzai
             return "未生成完整视频，请查看详情。";
         }
 
-        public static DownloadResult Run(Job job, Action<Report> report, CancellationToken token, string sessionFile)
+        public static DownloadResult Run(Job job, Action<Report> report, CancellationToken token, string sessionFile, bool useProfile = false)
         {
             if (QueueRules.VideoId(job.Link) != job.Id || job.Id == null) throw new IOException("无效的视频 ID。");
+            if (useProfile) {
+                var args = VerificationBrowser.SessionArguments().Concat(new[] { "--", job.Link }).ToArray();
+                return Execute(job, args, report, token);
+            }
             using (var session = new LocalSession(sessionFile)) {
                 var source = session.Path == null ? new[] { "--", job.Link } :
                     new[] { "--cookies", session.Path, "--", job.Link };

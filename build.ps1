@@ -1,6 +1,6 @@
 # Run from Windows PowerShell 5.1 or PowerShell 7 on Windows x64.
 [CmdletBinding()]
-param([switch]$CodeOnly, [switch]$Package, [switch]$PrepareOnly)
+param([switch]$CodeOnly, [switch]$Package, [switch]$PrepareOnly, [switch]$WithBrowser)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -88,6 +88,38 @@ if (!$CodeOnly) {
         Set-Content -LiteralPath "$out\licenses\sources.json" -Encoding utf8
     Write-Host "Verified yt-dlp $tag"
 }
+if ($WithBrowser) {
+    # Extract the signed Mozilla distribution without invoking its installer.
+    # Keep the runtime separate from the user-owned verification profile.
+    $seven = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+    if (!(Test-Path -LiteralPath $seven)) {
+        $seven = (Get-Command '7z.exe' -ErrorAction Stop).Source
+    }
+    $version = (Invoke-RestMethod 'https://product-details.mozilla.org/1.0/firefox_versions.json' -TimeoutSec 30).LATEST_FIREFOX_VERSION
+    if ($version -notmatch '^\d+(\.\d+){1,3}$') { throw 'Unknown Firefox release' }
+    $base = "https://archive.mozilla.org/pub/firefox/releases/$version"
+    $name = "win64/zh-CN/Firefox Setup $version.exe"
+    $checks = (Invoke-WebRequest -UseBasicParsing "$base/SHA512SUMS" -TimeoutSec 60).Content
+    if ($checks -is [byte[]]) { $checks = [Text.Encoding]::UTF8.GetString($checks) }
+    $hash = [regex]::Match($checks, '(?m)^([0-9a-f]{128})[ \t]+' + [regex]::Escape($name) + '\r?$').Groups[1].Value
+    if (!$hash) { throw 'Missing Firefox digest' }
+    $archive = Join-Path $cache "Firefox-$version.exe"
+    if (!(Test-Path -LiteralPath $archive)) {
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile "$archive.part" -TimeoutSec 360
+        if ((Get-FileHash -Algorithm SHA512 -LiteralPath "$archive.part").Hash -ne $hash) { throw 'Bad Firefox download' }
+        Move-Item -LiteralPath "$archive.part" -Destination $archive
+    }
+    if ((Get-FileHash -Algorithm SHA512 -LiteralPath $archive).Hash -ne $hash) { throw 'Bad Firefox digest' }
+    $signature = Get-AuthenticodeSignature -LiteralPath $archive
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN=Mozilla Corporation,') { throw 'Invalid Mozilla signature' }
+    $browser = Ensure-Directory "$out\browser\$version"
+    & $seven x -t7z -y "-o$browser" $archive 'core\*' | Out-Null
+    if ($LASTEXITCODE -gt 1 -or !(Test-Path -LiteralPath "$browser\core\firefox.exe")) { throw 'Firefox extraction failed' }
+    $sig = Get-AuthenticodeSignature -LiteralPath "$browser\core\firefox.exe"
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN=Mozilla Corporation,') { throw 'Invalid browser signature' }
+    Set-Content -LiteralPath "$out\browser\version.txt" -Value $version -Encoding ascii
+    Write-Host "Verified Firefox $version"
+}
 if ($PrepareOnly) { return }
 
 $framework = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
@@ -117,6 +149,11 @@ if ($Package) {
             ForEach-Object { "tools\$($_.Name)" })
         $paths += (Get-ChildItem -LiteralPath "$out\licenses" -Filter 'deno-v*.md' -File |
             ForEach-Object { "licenses\$($_.Name)" })
+        if ($WithBrowser) {
+            $paths += 'browser\version.txt'
+            $paths += (Get-ChildItem -LiteralPath "$browser\core" -File -Recurse |
+                ForEach-Object { $_.FullName.Substring($out.Length+1) })
+        }
         foreach ($file in $paths) {
             $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$out\$file", "Qingzai/$($file.Replace('\','/'))")
         }

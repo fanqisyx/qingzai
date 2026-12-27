@@ -23,7 +23,7 @@ namespace Qingzai
     internal class App
     {
         [STAThread]
-        public static void Main()
+        public static void Main(string[] args)
         {
             try {
                 ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
@@ -33,6 +33,8 @@ namespace Qingzai
                     LocalSession.ClearInterrupted();
                     var app = new Application();
                     var main = new Desktop();
+                    if (args.Length == 1 && args[0] == "--verify")
+                        main.Window.Loaded += (s,e) => main.OpenPendingVerification();
                     app.Run(main.Window);
                 }
             } catch (Exception ex) {
@@ -66,6 +68,8 @@ namespace Qingzai
                 Window = (Window)XamlReader.Load(stream);
             engines = new Engines();
             settings = Store.Read<Settings>("settings.json");
+            useProfile = settings.RememberVerification;
+            Btn("SessionButton").Content = useProfile ? "专用会话" : "访问设置";
             if (String.IsNullOrEmpty(settings.Folder)) settings.Folder = Path.Combine(Store.Root, "Downloads");
             if (settings.Limit < 1 || settings.Limit > 3) settings.Limit = 2;
             jobs = settings.Jobs;
@@ -93,7 +97,10 @@ namespace Qingzai
             Input.TextChanged += (s,e) => Text("Hint").Visibility = Input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             Window.ContentRendered += (s,e) => Input.Focus();
             clock.Interval = TimeSpan.FromMilliseconds(600);
-            clock.Tick += (s,e) => Summary();
+            clock.Tick += (s,e) => {
+                Summary();
+                if (UI<Grid>("Access").IsVisible) RefreshVerification();
+            };
             clock.Start();
             Refresh();
             EngineLabels();
@@ -347,14 +354,16 @@ namespace Qingzai
                     job.Refresh();
                 });
                 string session = sessionFile;
-                var result = await Task.Run(() => Runner.Run(job, report, cts.Token, session));
+                bool profile = useProfile;
+                job.LastAccess = profile ? "专用窗口" : session == null ? "匿名" : "手选文件";
+                var result = await Task.Run(() => Runner.Run(job, report, cts.Token, session, profile));
                 cts.Token.ThrowIfCancellationRequested();
                 if (result.Error != null) {
                     job.State = Stage.Error;
                     job.Details = result.Error; job.Reason = Runner.Explain(result.Error);
                     if (job.NeedsSession) {
                         accessBlocked = true;
-                        Note("YouTube 要求验证。已暂停新请求，请点击「处理验证」。", true);
+                        Note(job.LastAccess + "访问未通过验证。已暂停新请求，请点击「处理验证」。", true);
                         if (String.IsNullOrEmpty(job.Title) && !result.Error.Contains("429")) PublicTitle(job);
                     }
                 } else if (job.Probing) {
@@ -369,6 +378,7 @@ namespace Qingzai
                 }
             } catch (Exception ex) {
                 job.State = Stage.Error; job.Reason = ex.Message; job.Details = ex.Message;
+                if (job.NeedsSession) { accessBlocked = true; Note(job.Reason, true); }
             } finally {
                 if (cts.IsCancellationRequested && job.State != Stage.Done) {
                     job.State = canceling.Contains(job) ? Stage.Canceled : Stage.Paused;

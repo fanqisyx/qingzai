@@ -1,6 +1,6 @@
 # Local tests use the embedded yt-dlp, Deno and FFmpeg. -Online also runs a real engine upgrade in isolation.
 [CmdletBinding()]
-param([switch]$Online)
+param([switch]$Online, [switch]$Browser)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -38,5 +38,11 @@ $testFlags = $flags | Where-Object { $_ -notmatch '^/out:|^/target:' }
 & $compiler @testFlags '/target:exe' '/main:Qingzai.Tests' "/out:$test\Tests.exe" @files "$PSScriptRoot\Tests.cs"
 if ($LASTEXITCODE) {throw 'Tests failed to build'}
 Copy-Item -LiteralPath "$root\src\App.config" -Destination "$test\Tests.exe.config" -Force
-& "$test\Tests.exe" $Online.IsPresent
+if ($Browser) {
+    $v = (Get-Content -LiteralPath "$out\browser\version.txt" -Raw).Trim()
+    if ($v -notmatch '^\d+(\.\d+){1,3}$') { throw 'Unknown browser version' }
+    & "$test\Tests.exe" $Online.IsPresent "$out\browser\$v\core\firefox.exe"
+} else {
+    & "$test\Tests.exe" $Online.IsPresent
+}
 if ($LASTEXITCODE) { throw 'Test failure' }

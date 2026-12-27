@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -15,6 +14,13 @@ namespace Qingzai
         private Job selectedJob, accessJob;
         private string sessionFile;
         private bool accessBlocked;
+        private bool useProfile, pendingProfile;
+
+        public void OpenPendingVerification()
+        {
+            var job = jobs.FirstOrDefault(x => x.NeedsSession);
+            if (job != null) ShowAccess(job);
+        }
 
         private bool WorkflowAction(string action)
         {
@@ -25,12 +31,40 @@ namespace Qingzai
                 case "download": ConfirmFormat(); break;
                 case "access": ShowAccess(jobs.FirstOrDefault(x => x.NeedsSession)); break;
                 case "visit":
-                    if (accessJob != null && QueueRules.VideoId(accessJob.Link) == accessJob.Id)
-                        Process.Start(new ProcessStartInfo(accessJob.Link) { UseShellExecute = true });
+                    try {
+                        VerificationBrowser.Open(accessJob);
+                        pendingProfile = true;
+                        SessionLabels();
+                    } catch (Exception ex) { Text("AccessNotice").Text = ex.Message; }
                     break;
                 case "selectFile": SelectSession(); break;
-                case "forget": sessionFile = null; SessionLabels(); break;
+                case "forget":
+                    useProfile = false;
+                    pendingProfile = true;
+                    sessionFile = null;
+                    settings.RememberVerification = false;
+                    UI<CheckBox>("Remember").IsChecked = false;
+                    SessionLabels();
+                    Text("AccessNotice").Text = "已断开。专用窗口的登录数据仍保留在本机，如需注销请在窗口内退出账号。";
+                    Save();
+                    break;
+                case "anonymous":
+                    useProfile = pendingProfile = settings.RememberVerification = false;
+                    sessionFile = null;
+                    SessionLabels();
+                    goto case "accessRetry";
                 case "accessRetry":
+                    if (pendingProfile) {
+                        if (VerificationBrowser.IsOpen || !VerificationBrowser.HasProfile) {
+                            Text("AccessNotice").Text = "请先完成验证并关闭整个专用窗口。";
+                            return true;
+                        }
+                        sessionFile = null;
+                        useProfile = true;
+                        settings.RememberVerification = UI<CheckBox>("Remember").IsChecked == true;
+                    }
+                    SessionLabels();
+                    Save();
                     var retry = accessJob;
                     CloseDialog();
                     accessBlocked = false;
@@ -119,29 +153,48 @@ namespace Qingzai
         }
         private void SessionLabels()
         {
-            Text("AccessMode").Text = sessionFile == null ? "当前使用匿名访问" : "本次运行已选择 YouTube 会话";
-            Btn("SessionButton").Content = sessionFile == null ? "访问设置" : "已选会话";
-            Btn("Forget").IsEnabled = sessionFile != null;
+            Btn("SessionButton").Content = useProfile ? "专用会话" : sessionFile == null ? "访问设置" : "已选文件";
+            Btn("Forget").IsEnabled = sessionFile != null || useProfile;
             Text("AccessNotice").Text = "";
+            RefreshVerification();
+        }
+        private void RefreshVerification()
+        {
+            bool open = VerificationBrowser.IsOpen;
+            bool ready = VerificationBrowser.HasProfile;
+            bool file = sessionFile != null && !pendingProfile;
+            bool retry = accessJob != null || accessBlocked;
+            Btn("Visit").IsEnabled = !open;
+            Btn("Visit").Content = open ? "等待关闭窗口…" : ready ? "重新打开专用窗口" : "打开专用验证窗口";
+            UI<CheckBox>("Remember").IsEnabled = !file;
+            Text("AccessMode").Text = file ? "已选择 YouTube 文件，本次运行有效。" :
+                open ? "请在专用窗口完成验证，确认可以播放，然后关闭整个专用窗口。" :
+                ready ? "专用窗口已关闭，可以使用本次会话。能否访问以解析结果为准。" :
+                "尚未建立专用会话。请先打开上方窗口。";
+            Btn("VerifyRetry").IsEnabled = file || (!open && ready);
+            Btn("VerifyRetry").Content = (file ? "使用文件" : "使用专用会话") +
+                (retry ? accessJob == null ? "并继续" : accessJob.Probing ? "并解析" : "并重试下载" : "");
+            Btn("Anonymous").Visibility = retry ? Visibility.Visible : Visibility.Collapsed;
         }
         private void ShowAccess(Job job)
         {
             accessJob = job;
+            pendingProfile = sessionFile == null;
+            UI<CheckBox>("Remember").IsChecked = settings.RememberVerification;
             UI<Grid>("Main").IsEnabled = false;
             UI<Grid>("Access").Visibility = Visibility.Visible;
             Text("AccessReason").Text = job == null
-                ? "使用与浏览器相同的网络。浏览器登录状态不会自动同步到轻载。"
-                : (job.Details.Contains("429") ? "YouTube 返回 429，请暂停请求并稍后再试。 " : "") +
-                  "请在浏览器中确认此视频可以播放并完成所需验证。浏览器登录状态不会自动同步。";
-            Btn("Visit").Visibility = job == null ? Visibility.Collapsed : Visibility.Visible;
-            Btn("VerifyRetry").Visibility = job == null && !accessBlocked ? Visibility.Collapsed : Visibility.Visible;
-            Btn("VerifyRetry").Content = job == null ? "继续队列" : job.Probing ? "重新解析" : "重试下载";
+                ? "轻载不会自动读取日常浏览器的登录信息。"
+                : job.Details != null && job.Details.Contains("429") ? "YouTube 返回 429，请先暂停请求，稍后再试。" :
+                job.LastAccess == "专用窗口" ? "上次使用专用会话仍未通过。请检查视频能否播放，必要时稍后再试。" :
+                job.LastAccess == "手选文件" ? "上次选择的文件未通过验证。请换用专用窗口或更新文件。" :
+                "在普通浏览器打开视频不会同步验证结果。请在下面的专用窗口中操作。";
             SessionLabels();
         }
         private void SelectSession()
         {
             var file = new OpenFileDialog {
-                Title = "选择自己的 YouTube cookies.txt（仅本次运行使用）",
+                Title = "只选从 YouTube 导出的 Netscape cookies.txt，不要选浏览器数据库",
                 Filter = "Netscape Cookies (*.txt)|*.txt",
                 CheckFileExists = true, Multiselect = false, AddExtension = false
             };
@@ -149,6 +202,9 @@ namespace Qingzai
             try {
                 LocalSession.ReadYouTube(file.FileName);
                 sessionFile = file.FileName;
+                useProfile = pendingProfile = settings.RememberVerification = false;
+                UI<CheckBox>("Remember").IsChecked = false;
+                Save();
                 SessionLabels();
             } catch (Exception ex) { Text("AccessNotice").Text = ex.Message; }
         }
