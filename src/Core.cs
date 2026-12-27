@@ -29,10 +29,15 @@ namespace Qingzai
             Environment.SetEnvironmentVariable("DENO_NO_PROMPT", "1");
         }
 
+        private static JavaScriptSerializer Serializer()
+        {
+            return new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
+        }
+
         public static T Read<T>(string file) where T : class, new()
         {
             string path = Path.Combine(Data, file);
-            return File.Exists(path) ? new JavaScriptSerializer().Deserialize<T>(File.ReadAllText(path)) ?? new T() : new T();
+            return File.Exists(path) ? Serializer().Deserialize<T>(File.ReadAllText(path)) ?? new T() : new T();
         }
 
         public static void Write(string file, object value)
@@ -40,7 +45,7 @@ namespace Qingzai
             string path = Path.Combine(Data, file);
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try {
-                File.WriteAllText(temp, new JavaScriptSerializer().Serialize(value), new UTF8Encoding(false));
+                File.WriteAllText(temp, Serializer().Serialize(value), new UTF8Encoding(false));
                 if (File.Exists(path)) File.Replace(temp, path, null);
                 else File.Move(temp, path);
             } finally { if (File.Exists(temp)) File.Delete(temp); }
@@ -62,7 +67,8 @@ namespace Qingzai
         public List<Job> Jobs = new List<Job>();
     }
 
-    public enum Stage { Waiting, Parsing, Running, Merging, Stopping, Paused, Done, Error, Canceled }
+    // Keep the numeric values of all 0.1 states stable for saved queues.
+    public enum Stage { Waiting, Parsing, Running, Merging, Stopping, Paused, Done, Error, Canceled, Ready }
 
     public class Job : INotifyPropertyChanged
     {
@@ -76,6 +82,13 @@ namespace Qingzai
         public string Details { get; set; }
         public double Size { get; set; }
         public bool Existing { get; set; }
+        public List<Choice> Choices { get; set; }
+        public Choice Selected { get; set; }
+        public string Duration { get; set; }
+        [ScriptIgnore] public bool OpenWhenReady { get; set; }
+        [ScriptIgnore] public bool NeedsSession { get { return State == Stage.Error && Runner.NeedsSession(Details); } }
+        [ScriptIgnore] public bool Ready { get { return State == Stage.Ready; } }
+        [ScriptIgnore] public bool Probing { get { return Selected == null; } }
 
         [ScriptIgnore] public double Total { get; set; }
         [ScriptIgnore] public double Received { get; set; }
@@ -86,19 +99,20 @@ namespace Qingzai
         [ScriptIgnore] public ImageSource Cover { get; set; }
         [ScriptIgnore] public bool Held { get; set; }
         [ScriptIgnore] public bool Busy { get { return State >= Stage.Parsing && State <= Stage.Stopping; } }
-        [ScriptIgnore] public bool Pending { get { return Busy || State == Stage.Waiting || State == Stage.Paused; } }
+        [ScriptIgnore] public bool Pending { get { return Ready || Busy || State == Stage.Waiting || State == Stage.Paused; } }
         [ScriptIgnore] public string Link { get { return "https://www.youtube.com/watch?v=" + Id; } }
         [ScriptIgnore] public string Name { get { return String.IsNullOrWhiteSpace(Title) ? "YouTube  ·  " + Id : Title; } }
         [ScriptIgnore] public string Status {
             get {
                 switch (State) {
-                    case Stage.Waiting: return "等待中";
-                    case Stage.Parsing: return "解析中";
+                    case Stage.Waiting: return Probing ? "等待解析" : "等待下载";
+                    case Stage.Parsing: return Probing ? "解析中" : "准备下载";
+                    case Stage.Ready: return "待选择";
                     case Stage.Running: return String.IsNullOrEmpty(Stream) ? "下载中" : Stream;
                     case Stage.Merging: return "正在合并或处理";
                     case Stage.Stopping: return "正在停止";
                     case Stage.Paused: return "已暂停";
-                    case Stage.Error: return "下载失败";
+                    case Stage.Error: return Probing ? "解析失败" : "下载失败";
                     case Stage.Canceled: return "已取消";
                     default: return Existing ? "文件已存在" : "已完成";
                 }
@@ -107,13 +121,15 @@ namespace Qingzai
         [ScriptIgnore] public string Info {
             get {
                 if (State == Stage.Error) return Reason;
+                if (Ready) return (String.IsNullOrEmpty(Duration) ? "" : Duration + "   ·   ") +
+                    Choices.Count(c => !c.Audio) + " 种视频   ·   " + Choices.Count(c => c.Audio) + " 种音频";
                 if (State == Stage.Done) return Path.GetExtension(FilePath).TrimStart('.').ToUpperInvariant() + "   ·   " + Bytes(Size);
-                if (State != Stage.Running) return Folder;
+                if (State != Stage.Running) return Selected == null ? Folder : Selected.Label;
                 return Bytes(Received) + (Total > 0 ? " / " + (Estimate ? "约 " : "") + Bytes(Total) : "") +
                     (Speed > 0 ? "     ↓ " + Bytes(Speed) + "/s" : "") + (String.IsNullOrEmpty(Eta) ? "" : "     剩余 " + Eta);
             }
         }
-        [ScriptIgnore] public string Color { get { return State == Stage.Done ? "#078765" : State == Stage.Error ? "#C53E3E" : Busy ? "#275FF2" : "#65748C"; } }
+        [ScriptIgnore] public string Color { get { return State == Stage.Done ? "#078765" : State == Stage.Error ? "#C53E3E" : Busy || Ready ? "#275FF2" : "#65748C"; } }
         [ScriptIgnore] public double Progress { get { return Total > 0 ? Math.Min(100, 100 * Received / Total) : 0; } }
         [ScriptIgnore] public bool Unknown { get { return State != Stage.Running || Total <= 0; } }
         [ScriptIgnore] public string Percent { get { return Unknown ? "" : (Estimate ? "约 " : "") + Math.Floor(Progress) + "%"; } }
@@ -122,8 +138,10 @@ namespace Qingzai
         [ScriptIgnore] public string ActionText {
             get {
                 if (State == Stage.Done) return "定位";
+                if (Ready) return "选择格式";
+                if (NeedsSession) return "处理验证";
                 if (State == Stage.Paused) return "继续";
-                if (State == Stage.Error || State == Stage.Canceled) return "重试";
+                if (State == Stage.Error || State == Stage.Canceled) return Probing ? "重新解析" : "重试下载";
                 return "暂停";
             }
         }
@@ -177,7 +195,9 @@ namespace Qingzai
         public static Job Next(List<Job> jobs, int limit, bool held)
         {
             if (held || jobs.Count(j => j.Busy) >= limit) return null;
-            return jobs.FirstOrDefault(j => j.State == Stage.Waiting && !jobs.Any(k => k.Busy && k.Id == j.Id));
+            bool probing = jobs.Any(j => j.Busy && j.Probing);
+            var available = jobs.Where(j => j.State == Stage.Waiting && !jobs.Any(k => k.Busy && k.Id == j.Id));
+            return available.FirstOrDefault(j => !j.Probing) ?? (probing ? null : available.FirstOrDefault());
         }
     }
 }

@@ -31,6 +31,8 @@ if ($Online) {
 if ($LASTEXITCODE) {throw 'Video fixture failed'}
 & "$test\tools\ffmpeg.exe" -nostdin -loglevel error -y -f lavfi -i 'anullsrc=r=44100:cl=stereo' -vn -t 5 -c:a aac "$test\a.m4a"
 if ($LASTEXITCODE) {throw 'Audio fixture failed'}
+& "$test\tools\ffmpeg.exe" -nostdin -loglevel error -y -i "$test\v.mp4" -i "$test\a.m4a" -vf 'scale=160:90' -c:v mpeg4 -c:a copy "$test\small.mp4"
+if ($LASTEXITCODE) {throw 'Second resolution fixture failed'}
 
 $testFlags = $flags | Where-Object { $_ -notmatch '^/out:|^/target:' }
 & $compiler @testFlags '/target:exe' '/main:Qingzai.Tests' "/out:$test\Tests.exe" @files "$PSScriptRoot\Tests.cs"

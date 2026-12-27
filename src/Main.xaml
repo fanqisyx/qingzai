@@ -1,6 +1,6 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="轻载 · YouTube 下载器" Width="904" Height="713" MinWidth="690" MinHeight="490"
+ Title="轻载 · YouTube 下载器" Width="926" Height="735" MinWidth="746" MinHeight="570"
  WindowStartupLocation="CenterScreen" Background="White" Foreground="#182239"
  FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
@@ -63,6 +63,7 @@
      <TextBlock Text="YouTube 下载器" Foreground="{StaticResource Muted}" Margin="15,0" VerticalAlignment="Center"/>
     </StackPanel>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+     <Button Tag="access" x:Name="SessionButton" Content="访问设置" Margin="0,0,10,0" ToolTip="YouTube 身份验证与临时会话"/>
      <Button Tag="versions" Background="#F4F7FC" Margin="0,0,8,0" ToolTip="下载引擎与本地版本">
       <StackPanel Orientation="Horizontal">
        <Ellipse x:Name="EngineLight" Width="8" Height="8" Fill="#11B47A" Margin="0,0,8,0"/>
@@ -79,11 +80,11 @@
       <Button Tag="paste" Content="粘贴" DockPanel.Dock="Right" Padding="12,4" Margin="8,0,0,0" VerticalAlignment="Center"/>
       <Grid>
        <TextBlock x:Name="Hint" VerticalAlignment="Center" Foreground="#8190A9" Text="粘贴 YouTube 视频链接，多条请换行" IsHitTestVisible="False"/>
-       <TextBox x:Name="Links" Background="Transparent" Foreground="#182239" BorderThickness="0" AcceptsReturn="True" TextWrapping="NoWrap" VerticalContentAlignment="Center" MaxLines="4" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Hidden" ToolTip="每行一个链接，Ctrl + Enter 添加下载"/>
+       <TextBox x:Name="Links" Background="Transparent" Foreground="#182239" BorderThickness="0" AcceptsReturn="True" TextWrapping="NoWrap" VerticalContentAlignment="Center" MaxLines="4" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Hidden" ToolTip="每行一个链接，Ctrl + Enter 解析"/>
       </Grid>
      </DockPanel>
     </Border>
-    <Button Grid.Column="1" Width="145" Style="{StaticResource Primary}" Margin="12,0,0,0" FontSize="15" Tag="add" Content="＋  添加下载"/>
+    <Button Grid.Column="1" Width="145" Style="{StaticResource Primary}" Margin="12,0,0,0" FontSize="15" Tag="add" Content="解析链接"/>
    </Grid>
    <StackPanel Grid.Row="2">
     <DockPanel Margin="27,8,27,13" TextElement.Foreground="{StaticResource Muted}">
@@ -103,6 +104,7 @@
      <Button DockPanel.Dock="Right" x:Name="Hold" Tag="hold" Content="Ⅱ  全部暂停"/>
      <StackPanel Orientation="Horizontal">
       <Button x:Name="All" Tag="all" Style="{StaticResource Tab}"/>
+      <Button x:Name="Ready" Tag="ready" Style="{StaticResource Tab}"/>
       <Button x:Name="Busy" Tag="busy" Style="{StaticResource Tab}"/>
       <Button x:Name="Done" Tag="done" Style="{StaticResource Tab}"/>
       <Button x:Name="Failed" Tag="failed" Style="{StaticResource Tab}"/>
@@ -147,7 +149,16 @@
          </DockPanel>
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-         <Button Tag="act" Content="{Binding ActionText}" Visibility="{Binding ActionVisible}" BorderBrush="#DCE4F2"/>
+         <Button Tag="act" Content="{Binding ActionText}" Visibility="{Binding ActionVisible}" BorderBrush="#DCE4F2">
+          <Button.Style>
+           <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Style.Triggers>
+             <DataTrigger Binding="{Binding Ready}" Value="True"><Setter Property="Background" Value="#EEF4FF"/><Setter Property="Foreground" Value="#1C55DD"/></DataTrigger>
+             <DataTrigger Binding="{Binding NeedsSession}" Value="True"><Setter Property="Background" Value="#FFF6E9"/><Setter Property="Foreground" Value="#915000"/></DataTrigger>
+            </Style.Triggers>
+           </Style>
+          </Button.Style>
+         </Button>
          <Button Tag="more" Margin="6,0,0,0" ToolTip="更多操作" Content="•••"/>
         </StackPanel>
        </Grid>
@@ -168,6 +179,97 @@
      <TextBlock x:Name="Speed" VerticalAlignment="Center" Foreground="{StaticResource Blue}" Margin="0,0,16,0"/>
      <TextBlock x:Name="Summary" VerticalAlignment="Center" Foreground="{StaticResource Muted}"/>
     </DockPanel>
+   </Border>
+  </Grid>
+  <Grid x:Name="Picker" Visibility="Collapsed" Background="#590F1E3E">
+   <Border Width="644" MaxHeight="534" Margin="12" Background="White" CornerRadius="15" Padding="24,19,24,22">
+    <Grid>
+     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+     </Grid.RowDefinitions>
+     <DockPanel>
+      <Button DockPanel.Dock="Right" Tag="later" Content="✕" ToolTip="稍后选择"/>
+      <TextBlock Text="选择下载格式" FontWeight="Bold" FontSize="19" VerticalAlignment="Center"/>
+     </DockPanel>
+     <TextBlock x:Name="ChoiceTitle" Grid.Row="1" Margin="0,9,0,14" FontSize="14" Foreground="#40516E" TextTrimming="CharacterEllipsis"/>
+     <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,13">
+      <Button x:Name="VideoTab" Style="{StaticResource Tab}" Tag="video"/>
+      <Button x:Name="AudioTab" Style="{StaticResource Tab}" Tag="audio"/>
+     </StackPanel>
+     <Border Grid.Row="3" CornerRadius="6,6,0,0" Background="#F4F7FC" Padding="12,8">
+      <Grid TextElement.Foreground="{StaticResource Muted}" TextElement.FontSize="12">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="134"/><ColumnDefinition Width="76"/><ColumnDefinition/><ColumnDefinition Width="100"/><ColumnDefinition Width="72"/></Grid.ColumnDefinitions>
+       <TextBlock x:Name="QualityLabel" Text="分辨率 / 帧率"/>
+       <TextBlock Grid.Column="1" Text="格式"/><TextBlock Grid.Column="2" Text="编码 / 语言"/>
+       <TextBlock Grid.Column="3" Text="大小"/><TextBlock Grid.Column="4" Text="格式 ID"/>
+      </Grid>
+     </Border>
+     <ListBox x:Name="Choices" Grid.Row="4" BorderBrush="#E2E8F2" BorderThickness="1" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
+      <ListBox.ItemContainerStyle>
+       <Style TargetType="ListBoxItem">
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Template"><Setter.Value>
+         <ControlTemplate TargetType="ListBoxItem">
+          <Border x:Name="Row" Background="Transparent" BorderBrush="#EFF2F7" BorderThickness="0,0,0,1" Padding="10,11,6,11">
+           <ContentPresenter/>
+          </Border>
+          <ControlTemplate.Triggers>
+           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#F5F8FD"/></Trigger>
+           <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="#E7F0FF"/><Setter Property="Foreground" Value="#164AC8"/></Trigger>
+          </ControlTemplate.Triggers>
+         </ControlTemplate>
+        </Setter.Value></Setter>
+       </Style>
+      </ListBox.ItemContainerStyle>
+      <ListBox.ItemTemplate>
+       <DataTemplate>
+        <Grid ToolTip="{Binding Label}" Cursor="Hand">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="134"/><ColumnDefinition Width="76"/><ColumnDefinition/><ColumnDefinition Width="100"/><ColumnDefinition Width="72"/></Grid.ColumnDefinitions>
+         <TextBlock Text="{Binding Quality}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+         <TextBlock Grid.Column="1" Text="{Binding Container}"/>
+         <TextBlock Grid.Column="2" Text="{Binding Encoding}" TextTrimming="CharacterEllipsis"/>
+         <TextBlock Grid.Column="3" Text="{Binding Size}"/>
+         <TextBlock Grid.Column="4" Text="{Binding Id}" TextTrimming="CharacterEllipsis" FontSize="12"/>
+        </Grid>
+       </DataTemplate>
+      </ListBox.ItemTemplate>
+     </ListBox>
+     <TextBlock x:Name="ChoiceHelp" Grid.Row="5" Margin="0,13,0,13" Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap"/>
+     <DockPanel Grid.Row="6">
+      <Button DockPanel.Dock="Right" Tag="download" Style="{StaticResource Primary}" Content="开始下载" x:Name="Download"/>
+      <Button DockPanel.Dock="Right" Tag="later" Content="稍后选择" Margin="0,0,12,0"/>
+      <TextBlock x:Name="Destination" VerticalAlignment="Center" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,0,8,0"/>
+     </DockPanel>
+    </Grid>
+   </Border>
+  </Grid>
+  <Grid x:Name="Access" Visibility="Collapsed" Background="#590F1E3E">
+   <Border Background="White" CornerRadius="15" Padding="24" Width="532" VerticalAlignment="Center">
+    <StackPanel>
+     <DockPanel>
+      <Button Tag="accessClose" Content="✕" DockPanel.Dock="Right"/>
+      <TextBlock Text="YouTube 访问设置" FontWeight="Bold" FontSize="18" VerticalAlignment="Center"/>
+     </DockPanel>
+     <TextBlock x:Name="AccessReason" Foreground="#815316" Margin="0,11,0,6" TextWrapping="Wrap"/>
+     <Button x:Name="Visit" HorizontalAlignment="Left" Tag="visit" Content="在浏览器中打开此视频 ↗" Foreground="{StaticResource Blue}" Padding="0,5"/>
+     <Border Background="#F5F8FD" CornerRadius="9" Padding="15" Margin="0,10,0,12">
+      <StackPanel>
+       <TextBlock x:Name="AccessMode" FontWeight="SemiBold" FontSize="14"/>
+       <TextBlock Margin="0,8,0,12" TextWrapping="Wrap" Foreground="#455777" Text="默认匿名访问，程序不会自动读取浏览器登录信息。需要验证时，可选择自己的 Netscape 格式 YouTube Cookies 文件。该会话将用于本次运行中之后启动的任务。"/>
+       <StackPanel Orientation="Horizontal">
+        <Button Tag="selectFile" Background="White" BorderBrush="#CED9EB" Content="选择 cookies.txt"/>
+        <Button x:Name="Forget" Tag="forget" Margin="8,0,0,0" Content="恢复匿名"/>
+       </StackPanel>
+      </StackPanel>
+     </Border>
+     <TextBlock Text="登录信息相当于账号凭据，请勿分享。使用账号存在被限制的风险。关闭轻载后需重新选择文件。" TextWrapping="Wrap" Foreground="{StaticResource Muted}" FontSize="12"/>
+     <TextBlock x:Name="AccessNotice" TextWrapping="Wrap" Foreground="#AB372B" Margin="0,7,0,0"/>
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,11,0,0">
+      <Button Tag="accessClose" Content="关闭" Margin="0,0,10,0"/>
+      <Button Tag="accessRetry" Style="{StaticResource Primary}" x:Name="VerifyRetry" Content="重新解析"/>
+     </StackPanel>
+    </StackPanel>
    </Border>
   </Grid>
   <Grid x:Name="Overlay" Visibility="Collapsed" Background="#550F1E3E">

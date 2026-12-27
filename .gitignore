@@ -22,4 +22,5 @@
 *.m4a
 *.user
 .env*
-cookies*.txt
+*cookie*.txt
+*.cookies

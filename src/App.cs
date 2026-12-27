@@ -30,6 +30,7 @@ namespace Qingzai
                 ServicePointManager.DefaultConnectionLimit = 12;
                 Store.Init();
                 using (var instance = new FileStream(Path.Combine(Store.Data, "running.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) {
+                    LocalSession.ClearInterrupted();
                     var app = new Application();
                     var main = new Desktop();
                     app.Run(main.Window);
@@ -40,7 +41,7 @@ namespace Qingzai
         }
     }
 
-    internal class Desktop
+    internal partial class Desktop
     {
         public readonly Window Window;
         private readonly Settings settings;
@@ -68,10 +69,18 @@ namespace Qingzai
             if (String.IsNullOrEmpty(settings.Folder)) settings.Folder = Path.Combine(Store.Root, "Downloads");
             if (settings.Limit < 1 || settings.Limit > 3) settings.Limit = 2;
             jobs = settings.Jobs;
-            foreach (var job in jobs) if (job.Pending) job.State = Stage.Paused;
+            foreach (var job in jobs) {
+                if (job.Pending && !job.Ready) job.State = Stage.Paused;
+                if (job.NeedsSession) job.Reason = Runner.Explain(job.Details);
+            }
+            if (jobs.Any(j => j.NeedsSession)) Note("有任务需要 YouTube 验证。请点击任务旁的「处理验证」，避免频繁重试。", true);
             Window.AddHandler(Button.ClickEvent, new RoutedEventHandler(OnButton));
             Window.Closing += OnClosing;
             Window.PreviewKeyDown += (s,e) => {
+                if (UI<Grid>("Picker").IsVisible || UI<Grid>("Access").IsVisible) {
+                    if (e.Key == Key.Escape) { e.Handled = true; CloseDialog(); }
+                    return;
+                }
                 if (UI<Grid>("Overlay").IsVisible) {
                     if (e.Key == Key.Escape && !updating) ShowVersions(false);
                     return;
@@ -114,8 +123,10 @@ namespace Qingzai
         {
             int active = jobs.Count(j => j.Busy), waiting = jobs.Count(j => j.State == Stage.Waiting);
             Text("Speed").Text = "↓  " + Job.Bytes(jobs.Where(j => j.State == Stage.Running).Sum(j => j.Speed)) + "/s";
-            Text("Summary").Text = held ? "队列已暂停" :
-                (active + waiting == 0 ? "队列空闲" : active + " 项进行中，" + waiting + " 项等待中");
+            int ready = jobs.Count(j => j.Ready);
+            Text("Summary").Text = held ? "队列已暂停" : accessBlocked ? "已暂停新请求，请处理验证" :
+                (active + waiting == 0 ? (ready > 0 ? ready + " 项待选择格式" : "队列空闲") :
+                active + " 项进行中，" + waiting + " 项等待中" + (ready > 0 ? "，" + ready + " 项待选择" : ""));
         }
         private void Tab(string name, string caption, int count)
         {
@@ -128,21 +139,22 @@ namespace Qingzai
         }
         private void Refresh()
         {
-            var shown = jobs.Where(j => filter == "all" || (filter == "busy" && j.Pending) ||
+            var shown = jobs.Where(j => filter == "all" || (filter == "busy" && j.Pending && !j.Ready) || (filter == "ready" && j.Ready) ||
                 (filter == "done" && j.State == Stage.Done) || (filter == "failed" && j.State == Stage.Error)).ToList();
             if (Rows.ItemsSource == null || !Rows.Items.Cast<Job>().SequenceEqual(shown)) Rows.ItemsSource = shown;
             UI<StackPanel>("Empty").Visibility = shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             Text("EmptyTitle").Text = jobs.Count == 0 ? "粘贴第一条视频链接" : "这里还没有任务";
-            Text("EmptyTip").Text = jobs.Count == 0 ? "每行一个链接，按 Ctrl + Enter 添加到下载队列" : "点击「全部任务」查看其他下载";
+            Text("EmptyTip").Text = jobs.Count == 0 ? "先解析链接，再选择视频清晰度或仅音频，确认后才会下载" : "点击「全部任务」查看其他下载";
             Text("Folder").Text = settings.Folder;
             Text("Folder").ToolTip = settings.Folder;
             Btn("Limit").Content = settings.Limit + " 项  ⌄";
             Tab("All", "全部任务", jobs.Count);
-            Tab("Busy", "进行中", jobs.Count(j => j.Pending));
+            Tab("Ready", "待选择", jobs.Count(j => j.Ready));
+            Tab("Busy", "进行中", jobs.Count(j => j.Pending && !j.Ready));
             Tab("Done", "已完成", jobs.Count(j => j.State == Stage.Done));
             Tab("Failed", "失败", jobs.Count(j => j.State == Stage.Error));
-            Btn("Hold").Content = held ? "▷  全部继续" : "Ⅱ  全部暂停";
-            Btn("Hold").IsEnabled = held || jobs.Any(CanPause);
+            Btn("Hold").Content = accessBlocked ? "处理验证" : held ? "▷  全部继续" : "Ⅱ  全部暂停";
+            Btn("Hold").IsEnabled = accessBlocked || held || jobs.Any(CanPause);
             Btn("Clear").IsEnabled = jobs.Any(j => j.State == Stage.Done);
             Summary();
         }
@@ -154,6 +166,7 @@ namespace Qingzai
             string action = button.Tag.ToString();
             var job = button.DataContext as Job;
             try {
+                if (WorkflowAction(action)) return;
                 switch (action) {
                     case "paste":
                         var value = Clipboard.GetText().Trim();
@@ -172,10 +185,15 @@ namespace Qingzai
                             });
                         }
                         OpenMenu(menu, button); break;
-                    case "all": case "busy": case "done": case "failed": filter = action; Refresh(); break;
-                    case "hold": ToggleHold(); break;
+                    case "all": case "busy": case "ready": case "done": case "failed": filter = action; Refresh(); break;
+                    case "hold":
+                        if (accessBlocked) ShowAccess(jobs.FirstOrDefault(j => j.NeedsSession));
+                        else ToggleHold();
+                        break;
                     case "act":
-                        if (job.State == Stage.Done) Locate(job);
+                        if (job.Ready) ShowPicker(job);
+                        else if (job.NeedsSession) ShowAccess(job);
+                        else if (job.State == Stage.Done) Locate(job);
                         else if (CanPause(job)) { Stop(job, false); Schedule(); }
                         else Restart(job);
                         break;
@@ -191,16 +209,15 @@ namespace Qingzai
         private void Add()
         {
             if (String.IsNullOrWhiteSpace(Input.Text)) { Note("请先输入 YouTube 视频链接。", true); Input.Focus(); return; }
-            try { Store.Writable(settings.Folder); }
-            catch (Exception ex) { Note("无法写入保存目录，请更改目录。 " + ex.Message, true); return; }
             int before = jobs.Count, skipped;
             var invalid = QueueRules.Add(jobs, Input.Text, settings.Folder, out skipped);
             Input.Text = String.Join(Environment.NewLine, invalid);
             int added = jobs.Count - before;
-            Note("已添加 " + added + " 项" + (skipped > 0 ? "，跳过 " + skipped + " 项重复链接" : "") +
+            Note("已加入解析队列 " + added + " 项" + (skipped > 0 ? "，跳过 " + skipped + " 项重复链接" : "") +
                  (invalid.Count > 0 ? "，输入框中有 " + invalid.Count + " 行需要修改" : "") +
-                 (held ? "。队列已暂停，点击「全部继续」开始下载。" : ""), invalid.Count > 0);
+                 (accessBlocked ? "。请先处理验证。" : held ? "。队列已暂停，点击「全部继续」开始解析。" : ""), invalid.Count > 0);
             if (added > 0) {
+                if (added == 1) jobs.Last().OpenWhenReady = true;
                 filter = "all";
                 Schedule();
                 Rows.ScrollIntoView(jobs.Last());
@@ -237,15 +254,24 @@ namespace Qingzai
         {
             var menu = new ContextMenu();
             AddItem(menu, "任务详情", () => MessageBox.Show(Window, job.Name + "\n\n" + job.Link + "\n" +
-                job.Status + "   " + job.Info + "\n" + (job.FilePath ?? job.Folder) + "\n下载引擎  " +
+                job.Status + "   " + job.Info + "\n" + (job.FilePath ?? job.Folder) +
+                (job.Selected == null ? "" : "\n已选  " + job.Selected.Label + "  [" + job.Selected.Id + "]") + "\n下载引擎  " +
                 (job.Version ?? "启动时确定") + (String.IsNullOrEmpty(job.Details) ? "" : "\n\n" + job.Details), "任务详情"));
-            if (job.State == Stage.Error || job.State == Stage.Paused) AddItem(menu, "更改此任务的目录", () => PickFolder(job));
+            if (!job.Busy && job.State != Stage.Waiting) {
+                if (!job.Ready && job.Choices != null && job.Choices.Count > 0) AddItem(menu, "重新选择格式", () => ShowPicker(job));
+                AddItem(menu, "重新解析", () => Reparse(job));
+            }
+            if (job.Ready || job.State == Stage.Error || job.State == Stage.Paused) AddItem(menu, "更改此任务的目录", () => PickFolder(job));
             if (CanPause(job) || job.State == Stage.Paused) AddItem(menu, "取消任务", () => {
                 if (MessageBox.Show(Window, "确认取消此任务？已下载的分片将保留。", "取消任务", MessageBoxButton.YesNo) == MessageBoxResult.Yes &&
                     (CanPause(job) || job.State == Stage.Paused)) { Stop(job, true); Schedule(); }
             });
-            if (!job.Pending) AddItem(menu, "移除记录", () => {
-                if (!job.Pending) { jobs.Remove(job); Refresh(); Save(); }
+            if (!job.Pending || job.Ready) AddItem(menu, "移除记录", () => {
+                if (!job.Pending || job.Ready) {
+                    jobs.Remove(job);
+                    if (!jobs.Any(x => x.NeedsSession)) accessBlocked = false;
+                    Refresh(); Save();
+                }
             });
             OpenMenu(menu,b);
         }
@@ -278,7 +304,7 @@ namespace Qingzai
             job.Held = false;
             job.Refresh();
             filter = "all";
-            Note(held ? "已排队，点击「全部继续」开始下载。" : "");
+            Note(held ? "已排队，点击「全部继续」开始。" : "");
             Schedule();
         }
         private void Stop(Job job, bool cancel)
@@ -295,7 +321,7 @@ namespace Qingzai
         private void Schedule()
         {
             Job j;
-            while (!closing && (j = QueueRules.Next(jobs, settings.Limit, held)) != null) Start(j);
+            while (!closing && !accessBlocked && (j = QueueRules.Next(jobs, settings.Limit, held)) != null) Start(j);
             Refresh();
             Save();
         }
@@ -320,10 +346,23 @@ namespace Qingzai
                     job.Speed = info.Speed; job.Eta = info.Eta; job.Stream = info.Stream;
                     job.Refresh();
                 });
-                var result = await Task.Run(() => Runner.Run(job, report, cts.Token));
+                string session = sessionFile;
+                var result = await Task.Run(() => Runner.Run(job, report, cts.Token, session));
+                cts.Token.ThrowIfCancellationRequested();
                 if (result.Error != null) {
                     job.State = Stage.Error;
                     job.Details = result.Error; job.Reason = Runner.Explain(result.Error);
+                    if (job.NeedsSession) {
+                        accessBlocked = true;
+                        Note("YouTube 要求验证。已暂停新请求，请点击「处理验证」。", true);
+                        if (String.IsNullOrEmpty(job.Title) && !result.Error.Contains("429")) PublicTitle(job);
+                    }
+                } else if (job.Probing) {
+                    job.Title = result.Title ?? job.Title;
+                    job.Duration = result.Duration;
+                    job.Choices = result.Choices;
+                    job.State = Stage.Ready;
+                    if (String.IsNullOrWhiteSpace(Input.Text)) Note("解析完成。选择格式并点击「开始下载」后才会保存文件。");
                 } else {
                     job.State = Stage.Done;
                     job.FilePath = result.FilePath; job.Size = result.Size; job.Existing = result.Existing;
@@ -339,6 +378,8 @@ namespace Qingzai
                 running.Remove(job); canceling.Remove(job); cts.Dispose();
                 job.Refresh();
                 Schedule();
+                if (job.Ready && job.OpenWhenReady && !closing && UI<Grid>("Main").IsEnabled) ShowPicker(job);
+                job.OpenWhenReady = false;
                 if (closing && running.Count == 0) Window.Close();
             }
         }

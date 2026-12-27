@@ -31,6 +31,8 @@ namespace Qingzai
                 Store.Root, out skipped);
             Check(jobs.Count == 2 && invalid.Count == 2 && skipped == 1, "canonical IDs, duplicate and host checks");
             jobs[0].State = Stage.Parsing;
+            Check(QueueRules.Next(jobs, 2, false) == null, "serialize metadata probes");
+            jobs[0].Selected = new Choice { Id = "18", Container = "MP4" };
             Check(QueueRules.Next(jobs, 1, false) == null && QueueRules.Next(jobs, 2, false) == jobs[1] &&
                 QueueRules.Next(jobs, 3, true) == null, "serial, parallel and paused scheduling");
             jobs[0].State = Stage.Error;
@@ -42,6 +44,50 @@ namespace Qingzai
             Store.Write("save-test.json", new Settings { Jobs = jobs, Limit = 1 });
             var saved = Store.Read<Settings>("save-test.json");
             Check(saved.Limit == 1 && saved.Jobs[1].Id == jobs[1].Id && saved.Jobs[0].Folder == Store.Root, "settings round trip");
+            Check(Runner.Explain("HTTP Error 429: Too Many Requests. Sign in to confirm").Contains("429") &&
+                Runner.NeedsSession("Sign in to confirm you’re not a bot") && !Runner.NeedsSession("ERROR: video unavailable"), "429 and verification are actionable");
+            var old = new JavaScriptSerializer().Deserialize<Job>("{\"State\":7,\"Details\":\"HTTP Error 429\"}");
+            Check(old.NeedsSession && old.ActionText == "处理验证", "old failed tasks have an access action");
+            var choices = SampleChoices();
+            Check(choices.Count == 6 && choices.First().Id == "248+251" && choices.Single(c => c.Id == "137+140").Container == "MP4" &&
+                choices.Count(x => x.Audio) == 2 && choices.Any(c => c.Id == "18"), "multiple resolutions, matched audio, combined streams, exclude DRM and storyboard");
+            var noAudio = Formats.Read("[{\"format_id\":\"137\",\"height\":1080,\"vcodec\":\"h264\",\"acodec\":\"none\",\"ext\":\"mp4\"}]");
+            Check(noAudio.Count == 0, "do not offer silent video as a combined file");
+            var probe = new Job { Id = "DemoTest001", Folder = Store.Root };
+            Check(Runner.Arguments(probe).Contains("--simulate") && !Runner.Arguments(probe).Contains("--no-simulate"), "no automatic download");
+            probe.Selected = choices.First();
+            Check(Runner.Arguments(probe).Contains("248+251") && Runner.Arguments(probe).Contains("--no-simulate"), "download uses selected format ID");
+            SessionTest();
+        }
+
+        private static List<Choice> SampleChoices()
+        {
+            return Formats.Read(new JavaScriptSerializer().Serialize(new object[] {
+                new {format_id="sb0", ext="mhtml", height=60, vcodec="images", acodec="none"},
+                new {format_id="140", ext="m4a", vcodec="none", acodec="mp4a.40.2", abr=129, language="en", filesize=4194304},
+                new {format_id="251", ext="webm", vcodec="none", acodec="opus", abr=153, language="en", filesize=5500000},
+                new {format_id="18", ext="mp4", vcodec="avc1.64001F", acodec="mp4a.40.2", height=360, fps=30},
+                new {format_id="136", ext="mp4", vcodec="avc1", acodec="none", height=720, fps=30, filesize=55000000},
+                new {format_id="137", ext="mp4", vcodec="avc1", acodec="none", height=1080, fps=30, filesize=135000000},
+                new {format_id="248", ext="webm", vcodec="vp9", acodec="none", height=1080, fps=60, filesize=125000000},
+                new {format_id="demo", ext="mp4", vcodec="avc1", acodec="none", height=2160, has_drm=true}
+            }));
+        }
+
+        private static void SessionTest()
+        {
+            string source = Path.Combine(Store.Temp, "example.txt");
+            string sample = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tTest\tplaceholder\n" +
+                ".example.com\tTRUE\t/\tTRUE\t0\tTest\tother-site\n.youtube.com\tTRUE\t/\tTRUE\t1\tTest\texpired\n";
+            File.WriteAllText(source, sample);
+            string path;
+            using (var session = new LocalSession(source)) {
+                path = session.Path;
+                var copy = File.ReadAllLines(path);
+                Check(copy.Length == 2 && copy[1].Contains("placeholder"), "session restricts domain and expiry");
+            }
+            Check(File.ReadAllText(source) == sample && !File.Exists(path), "source preserved and temporary copy removed");
+            File.Delete(source);
         }
 
         private static void WindowTest()
@@ -63,10 +109,35 @@ namespace Qingzai
             var rows = (ListBox)window.FindName("Rows");
             Check(rows.Items.Count == 2 && links.Text == "bad", "batch input via actual window");
             Render(window, "queue");
+            var first = (Job)rows.Items[0];
+            first.Choices = SampleChoices();
+            first.Title = "示例视频 · 格式选择测试";
+            first.State = Stage.Ready; first.Refresh();
+            window.UpdateLayout();
+            FindButton(window,"act").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.UpdateLayout();
+            var list = (ListBox)window.FindName("Choices");
+            Check(list.IsVisible && list.Items.Count == 4 && ((Choice)list.SelectedItem).Id == "248+251", "video tab and recommended selection");
+            Render(window, "formats");
+            FindButton(window,"audio").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.UpdateLayout();
+            Check(list.Items.Count == 2 && ((Choice)list.SelectedItem).Audio, "switch to audio tab");
+            list.SelectedIndex = 1;
+            FindButton(window,"download").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(first.Selected.Id == "140" && first.State == Stage.Waiting, "confirmation queues only selected audio");
+            var second = (Job)rows.Items[1];
+            second.State = Stage.Error; second.Details = "HTTP Error 429: Too Many Requests";
+            second.Reason = Runner.Explain(second.Details); second.Refresh();
+            FindButton(window,"access").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.UpdateLayout();
+            Check(((Button)window.FindName("VerifyRetry")).IsVisible, "verification dialog for older task");
+            Render(window, "access");
+            FindButton(window,"accessClose").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             foreach (Job j in rows.Items) { j.State = Stage.Paused; j.Refresh(); }
             window.Close();
             var restored = new Desktop();
-            Check(((ListBox)restored.Window.FindName("Rows")).Items.Count == 2, "restored window queue");
+            var restoredRows = (ListBox)restored.Window.FindName("Rows");
+            Check(restoredRows.Items.Count == 2 && ((Job)restoredRows.Items[0]).Selected.Id == "140", "restored window queue and selection");
             restored.Window.Close();
         }
         private static Button FindButton(DependencyObject parent, string tag)
@@ -98,6 +169,7 @@ namespace Qingzai
                 id = job.Id, title = "测试 Video", webpage_url = "https://example.invalid/test", extractor_key = "Generic", extractor = "generic", is_live = false,
                 formats = new object[] {
                     new { url = new Uri(Path.Combine(Store.Root, "a.m4a")).AbsoluteUri, format_id = "a", vcodec = "none", acodec = "aac", ext = "m4a", protocol = "file" },
+                    new { url = new Uri(Path.Combine(Store.Root, "small.mp4")).AbsoluteUri, format_id = "small", vcodec = "mp4v", acodec = "aac", ext = "mp4", height = 90, width = 160, protocol = "file" },
                     new { url = new Uri(Path.Combine(Store.Root, "v.mp4")).AbsoluteUri, format_id = "v", vcodec = "mp4v", acodec = "none", ext = "mp4", protocol = "file", width = 320, height = 180 }
                 }
             };
@@ -105,6 +177,14 @@ namespace Qingzai
             File.WriteAllText(input, new JavaScriptSerializer().Serialize(fixture));
             var source = new[] { "--enable-file-urls", "--load-info-json", input };
             var reports = new List<Report>();
+            var probe = Runner.Execute(job, source, reports.Add, CancellationToken.None);
+            if (probe.Error != null) throw new Exception(probe.Error);
+            Check(probe.Choices.Count == 3 && probe.Title == "测试 Video" && Directory.GetFiles(folder).Length == 1, "analyze without saving media");
+            var video = probe.Choices.First(x => !x.Audio);
+            var audio = probe.Choices.Single(x => x.Audio);
+            Check(video.Id == "v+a" && video.Container == "MP4" && audio.Id == "a", "matched MP4 video and separate audio");
+            job.Selected = video;
+            reports.Clear();
             var result = Runner.Execute(job, source, reports.Add, CancellationToken.None);
             if (result.Error != null) throw new Exception(result.Error);
             Check(!result.Existing && File.Exists(result.FilePath) && result.Size > 0 && result.FilePath.Contains("测试 Video"), "real yt-dlp output in Unicode path");
@@ -122,6 +202,23 @@ namespace Qingzai
             DateTime before = File.GetLastWriteTimeUtc(result.FilePath);
             var again = Runner.Execute(job, source, reports.Add, CancellationToken.None);
             Check(again.Existing && again.FilePath == result.FilePath && File.GetLastWriteTimeUtc(result.FilePath) == before, "existing file is not overwritten");
+            job.Selected = probe.Choices.Single(x => x.Id == "small");
+            var small = Runner.Execute(job, source, reports.Add, CancellationToken.None);
+            if (small.Error != null) throw new Exception(small.Error);
+            psi.Arguments = "-v error -show_entries stream=codec_type,height -of compact " + Runner.Quote(small.FilePath);
+            using (var p = Process.Start(psi)) {
+                string info = p.StandardOutput.ReadToEnd(); p.WaitForExit();
+                Check(p.ExitCode == 0 && info.Contains("height=90") && info.Contains("audio") &&
+                    result.FilePath != small.FilePath && File.Exists(result.FilePath), "second resolution saved separately with audio");
+            }
+            job.Selected = audio;
+            var solo = Runner.Execute(job, source, reports.Add, CancellationToken.None);
+            if (solo.Error != null) throw new Exception(solo.Error);
+            psi.Arguments = "-v error -show_entries stream=codec_type -of compact " + Runner.Quote(solo.FilePath);
+            using (var p = Process.Start(psi)) {
+                string info = p.StandardOutput.ReadToEnd(); p.WaitForExit();
+                Check(p.ExitCode == 0 && !info.Contains("video") && info.Contains("audio") && solo.FilePath.EndsWith(".m4a"), "audio only M4A");
+            }
             using (var cts = new CancellationTokenSource(100)) {
                 bool stopped = false;
                 try { Runner.Execute(job,source,reports.Add,cts.Token); } catch (OperationCanceledException) { stopped = true; }

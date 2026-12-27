@@ -46,6 +46,8 @@ namespace Qingzai
         public string FilePath, Error;
         public bool Existing;
         public double Size;
+        public string Title, Thumbnail, Duration;
+        public List<Choice> Choices;
     }
 
     internal class Report
@@ -73,20 +75,34 @@ namespace Qingzai
             return result.Append('\\', 2 * slashes).Append('"').ToString();
         }
 
-        public static string[] Arguments(string folder)
+        public static string[] Arguments(Job job)
         {
-            return new[] {
+            var common = new[] {
                 "--ignore-config", "--no-plugin-dirs", "--no-cache-dir", "--no-remote-components",
-                "--no-playlist", "--windows-filenames", "--no-overwrites", "--continue",
-                "--encoding", "utf-8", "--newline", "--progress", "--progress-delta", "0.4", "--no-simulate",
+                "--no-playlist", "--encoding", "utf-8", "--extractor-retries", "0",
                 "--socket-timeout", "20", "--no-js-runtimes", "--js-runtimes", "deno:" + Path.Combine(Store.Tools, "deno.exe"),
-                "--ffmpeg-location", Store.Tools, "-P", folder, "-o", "%(title).110s [%(id)s].%(ext)s",
-                "--match-filters", "!is_live",
+                "--ffmpeg-location", Store.Tools, "--match-filters", "!is_live"
+            };
+            if (job.Probing) return common.Concat(new[] {
+                "--simulate", "--skip-download", "--print", "video:INFO:%(.{title,thumbnail,duration_string})j",
+                "--print", Formats.Template
+            }).ToArray();
+            var selected = job.Selected;
+            selected.Validate();
+            var args = new List<string>(common) {
+                "--windows-filenames", "--no-overwrites", "--continue",
+                "--newline", "--progress", "--progress-delta", "0.4", "--no-simulate",
+                "-f", selected.Id, "-P", job.Folder, "-o", "%(title).100s [%(id)s] [" + selected.Id + "].%(ext)s",
                 "--print", "before_dl:INFO:%(.{title,thumbnail})j",
                 "--progress-template", "download:PROGRESS:%(progress.{status,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j:%(info.vcodec)s:%(info.acodec)s",
                 "--progress-template", "postprocess:POST:%(progress.postprocessor)s",
                 "--print", "after_move:FILE:%(filepath)j"
             };
+            if (selected.Id.Contains("+")) {
+                args.Add("--merge-output-format");
+                args.Add(selected.Container.ToLowerInvariant());
+            }
+            return args.ToArray();
         }
 
         private static double Number(Dictionary<string,object> data, string key)
@@ -116,11 +132,19 @@ namespace Qingzai
             return r;
         }
 
+        public static bool NeedsSession(string detail)
+        {
+            string s = (detail ?? "").ToLowerInvariant();
+            return s.Contains("http error 429") || s.Contains("too many requests") || s.Contains("confirm you") ||
+                s.Contains("sign in") || s.Contains("login required") || s.Contains("not a bot") || s.Contains("captcha");
+        }
         public static string Explain(string detail)
         {
             string s = (detail ?? "").ToLowerInvariant();
-            if (s.Contains("sign in") || s.Contains("confirm you") || s.Contains("cookies") || s.Contains("login"))
-                return "YouTube 要求登录或验证身份，当前版本仅支持可直接访问的视频。";
+            if (s.Contains("http error 429") || s.Contains("too many requests"))
+                return "YouTube 限流（429），请稍后再试或验证身份。";
+            if (NeedsSession(s)) return "YouTube 要求验证身份，请点击「处理验证」。";
+            if (s.Contains("requested format is not available")) return "所选格式已不可用，请重新解析并选择。";
             if (s.Contains("private video") || s.Contains("unavailable") || s.Contains("removed"))
                 return "视频不可用，请确认链接和访问权限。";
             if (s.Contains("no space") || s.Contains("disk full") || s.Contains("磁盘空间"))
@@ -132,23 +156,28 @@ namespace Qingzai
             if (s.Contains("ffmpeg") || s.Contains("deno") || s.Contains("ffprobe"))
                 return "下载组件异常，请检查工具目录。";
             if (s.Contains("live") && s.Contains("filter")) return "暂不支持直播下载。";
+            if (s.Contains("no downloadable formats")) return "没有可用的音视频格式，请查看任务详情。";
             return "未生成完整视频，请查看详情。";
         }
 
-        public static DownloadResult Run(Job job, Action<Report> report, CancellationToken token)
+        public static DownloadResult Run(Job job, Action<Report> report, CancellationToken token, string sessionFile)
         {
             if (QueueRules.VideoId(job.Link) != job.Id || job.Id == null) throw new IOException("无效的视频 ID。");
-            return Execute(job, new[] { "--", job.Link }, report, token);
+            using (var session = new LocalSession(sessionFile)) {
+                var source = session.Path == null ? new[] { "--", job.Link } :
+                    new[] { "--cookies", session.Path, "--", job.Link };
+                return Execute(job, source, report, token);
+            }
         }
 
         internal static DownloadResult Execute(Job job, string[] source, Action<Report> report, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            Store.Writable(job.Folder);
+            if (!job.Probing) Store.Writable(job.Folder);
             Engines.VerifyLocal(job.Version, false);
             foreach (string name in new[] { "deno.exe", "ffmpeg.exe", "ffprobe.exe" })
                 if (!File.Exists(Path.Combine(Store.Tools, name))) throw new FileNotFoundException("缺少依赖 " + name);
-            string args = String.Join(" ", Arguments(job.Folder).Concat(source).Select(Quote));
+            string args = String.Join(" ", Arguments(job).Concat(source).Select(Quote));
             var psi = new ProcessStartInfo(Engines.Exe(job.Version), args) {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Store.Root,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
@@ -169,10 +198,12 @@ namespace Qingzai
                     if (token.IsCancellationRequested) return;
                     if (output.StartsWith("INFO:")) {
                         var data = json.Deserialize<Dictionary<string,string>>(output.Substring(5));
-                        string title, thumb;
-                        data.TryGetValue("title", out title);
-                        data.TryGetValue("thumbnail", out thumb);
-                        report(new Report { State = Stage.Parsing, Title = title, Thumbnail = thumb });
+                        data.TryGetValue("title", out result.Title);
+                        data.TryGetValue("thumbnail", out result.Thumbnail);
+                        data.TryGetValue("duration_string", out result.Duration);
+                        report(new Report { State = Stage.Parsing, Title = result.Title, Thumbnail = result.Thumbnail });
+                    } else if (job.Probing && output.StartsWith("FORMATS:")) {
+                        result.Choices = Formats.Read(output.Substring(8));
                     } else if (output.StartsWith("PROGRESS:")) {
                         try {
                             var update = ParseProgress(output);
@@ -187,7 +218,10 @@ namespace Qingzai
                     } else if (output.StartsWith("FILE:")) result.FilePath = json.Deserialize<string>(output.Substring(5));
                     else {
                         if (errors.Count > 10) errors.Dequeue();
-                        errors.Enqueue(Regex.Replace(output, @"https?://[^\s]+", "[网址]"));
+                        string safe = Regex.Replace(output, @"https?://[^\s]+", "[网址]");
+                        if (Regex.IsMatch(safe, @"(?i)(invalid cookie|skipping cookie|cookie.*line|cookie.*load|cookies-.*\.txt|\t)"))
+                            safe = "Cookie 文件有误，请检查 Netscape 格式。";
+                        errors.Enqueue(safe.Length > 700 ? safe.Substring(0, 700) : safe);
                     }
                 };
                 Action<StreamReader> drain = reader => {
@@ -201,6 +235,11 @@ namespace Qingzai
                 proc.WaitForExit();
                 errTask.GetAwaiter().GetResult();
                 token.ThrowIfCancellationRequested();
+                if (job.Probing) {
+                    if (proc.ExitCode != 0 || result.Choices == null || result.Choices.Count == 0)
+                        result.Error = "yt-dlp 解析失败（退出码 " + proc.ExitCode + "）。No downloadable formats.\n" + String.Join("\n", errors);
+                    return result;
+                }
                 var file = String.IsNullOrEmpty(result.FilePath) ? null : new FileInfo(result.FilePath);
                 if (proc.ExitCode != 0 || file == null || !file.Exists || file.Length == 0 ||
                     file.Extension.Equals(".part", StringComparison.OrdinalIgnoreCase) ||
